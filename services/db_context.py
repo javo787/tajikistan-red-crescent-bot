@@ -27,7 +27,7 @@ async def get_past_context(report_type: str) -> str:
     return "\n".join(lines)
 
 
-async def save_report(data: dict, docx_bytes: bytes):
+async def save_report(data: dict):
     await db.reports.insert_one({
         "type":           data.get("report_type"),
         "period_label":   data.get("period_label"),

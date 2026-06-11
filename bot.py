@@ -20,7 +20,7 @@ from templates.quarterly import QUARTERLY_QUESTIONS
 from templates.semi_annual import SEMI_ANNUAL_QUESTIONS
 from templates.annual import ANNUAL_QUESTIONS
 
-import json, re, logging
+import json, re, logging, io
 
 # ─── Настройка логирования ───────────────────────────────
 logging.basicConfig(
@@ -36,8 +36,16 @@ logger = logging.getLogger(__name__)
     STATE_LISTENING,
     STATE_QUESTIONING,
     STATE_CONFIRMING,
-    STATE_GENERATING,
-) = range(6)
+) = range(5)
+
+
+def _get_message(update: Update):
+    """Безопасно достаёт message из update — работает и для message и для callback_query."""
+    if update.message:
+        return update.message
+    if update.callback_query and update.callback_query.message:
+        return update.callback_query.message
+    return None
 
 
 # ─── /start ─────────────────────────────────────────────
@@ -55,11 +63,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "🗣 *Шумо метавонед гап занед ба забони:*\n"
         "тоҷикӣ · ӯзбекӣ · русӣ\n\n"
         "📄 *Ҳуҷҷат:* танҳо ба забони тоҷикӣ\n\n"
-        "━━━━━━━━━━━━━━━━━━━━━\n"
-        "Барои оғоз /menu -ро пахш кунед",
+        "━━━━━━━━━━━━━━━━━━━━━",
         parse_mode=ParseMode.MARKDOWN,
     )
-    return STATE_MENU
+    # Сразу показываем меню без ожидания /menu
+    return await cmd_menu(update, ctx)
 
 
 # ─── /menu ───────────────────────────────────────────────
@@ -70,17 +78,21 @@ async def cmd_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("📊 Ҳисоботи шашмоҳа", callback_data="type_semi"),
         ],
         [
-            InlineKeyboardButton("📈 Ҳисоботи солона",  callback_data="type_annual"),
+            InlineKeyboardButton("📈 Ҳисоботи солона", callback_data="type_annual"),
         ],
         [
             InlineKeyboardButton("📁 Ҳисоботҳои гузашта", callback_data="history"),
             InlineKeyboardButton("ℹ️ Маълумот",           callback_data="info"),
         ],
     ]
-    await update.message.reply_text(
+    text = (
         "🏥 *Менюи асосӣ*\n"
         "━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Навъи ҳисоботро интихоб кунед:",
+        "Навъи ҳисоботро интихоб кунед:"
+    )
+    msg = _get_message(update)
+    await msg.reply_text(
+        text,
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.MARKDOWN,
     )
@@ -159,6 +171,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ─── Общая обработка через AI ────────────────────────────
 async def _process_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str):
+    msg = _get_message(update)
     report_type = ctx.user_data.get("report_type", "quarterly")
 
     # Добавить в историю диалога
@@ -182,9 +195,10 @@ async def _process_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: s
     ])
 
     try:
+        await msg.chat.send_action(ChatAction.TYPING)
         ai_response = await call_ai(system, conversation)
     except AllProvidersFailedError as e:
-        await update.message.reply_text(
+        await msg.reply_text(
             "⚠️ *Хатогӣ*\n\n"
             "Хизматрасонҳои AI муваққатан дастнорасанд.\n"
             "Лутфан баъд аз якчанд дақиқа дубора кӯшиш кунед.",
@@ -202,7 +216,7 @@ async def _process_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: s
     else:
         # AI задаёт уточняющий вопрос
         ctx.user_data["messages"].append({"role": "assistant", "content": ai_response})
-        await update.message.reply_text(
+        await msg.reply_text(
             f"🤖 {ai_response}",
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -211,6 +225,7 @@ async def _process_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: s
 
 # ─── Показ черновика ─────────────────────────────────────
 async def show_draft(update: Update, ctx: ContextTypes.DEFAULT_TYPE, data: dict):
+    msg = _get_message(update)
     sections_text = "\n".join([
         f"*{s['number']}.* {s['text']}"
         for s in data.get("sections", [])
@@ -237,7 +252,7 @@ async def show_draft(update: Update, ctx: ContextTypes.DEFAULT_TYPE, data: dict)
             InlineKeyboardButton("🗑 Аз нав",        callback_data="restart"),
         ],
     ]
-    await update.message.reply_text(
+    await msg.reply_text(
         draft_text,
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.MARKDOWN,
@@ -269,12 +284,14 @@ async def cb_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return STATE_CONFIRMING
 
     # Сохранить в MongoDB
-    await save_report(report_data, docx_bytes)
+    await save_report(report_data)
 
     # Отправить файл
     filename = f"Ҳисобот_{report_data.get('period_label', 'report').replace(' ', '_')}.docx"
+    doc_io = io.BytesIO(docx_bytes)
+    doc_io.name = filename
     await query.message.reply_document(
-        document=docx_bytes,
+        document=doc_io,
         filename=filename,
         caption=(
             "✅ *Ҳисобот омода шуд!*\n\n"
