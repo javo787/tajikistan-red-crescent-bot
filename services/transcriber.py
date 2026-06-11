@@ -1,6 +1,6 @@
 import io
 from groq import AsyncGroq
-from config import GROQ_API_KEY, INPUT_LANGUAGES
+from config import GROQ_API_KEY
 
 groq_client = AsyncGroq(api_key=GROQ_API_KEY)
 
