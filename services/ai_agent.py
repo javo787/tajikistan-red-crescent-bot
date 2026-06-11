@@ -1,7 +1,8 @@
 import asyncio
 import httpx
 import logging
-import google.generativeai as genai
+from google import genai as google_genai
+from google.genai import types as genai_types
 from groq import AsyncGroq
 from cerebras.cloud.sdk import AsyncCerebras
 from config import (
@@ -11,8 +12,6 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
-
-genai.configure(api_key=GEMINI_API_KEY)
 
 # ─── Провайдеры в порядке приоритета ────────────────────
 AI_PROVIDERS = [
@@ -115,13 +114,21 @@ async def _dispatch(provider: dict, system: str, user: str) -> str:
 
 
 async def _call_gemini(provider, system, user):
-    model = genai.GenerativeModel(
-        model_name=provider["model"],
-        system_instruction=system,
-    )
+    client = google_genai.Client(api_key=GEMINI_API_KEY)
     try:
-        resp = await model.generate_content_async(user)
-        return resp.text
+        response = await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: client.models.generate_content(
+                model=provider["model"],
+                contents=user,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system,
+                    temperature=0.3,
+                    max_output_tokens=2048,
+                ),
+            )
+        )
+        return response.text
     except Exception as e:
         _rethrow(e)
 

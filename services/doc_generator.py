@@ -24,7 +24,7 @@ REPORT_TYPE_TITLES = {
 
 async def generate_docx(data: dict) -> bytes:
     """Генерирует .docx и возвращает байты для отправки в Telegram."""
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, _build_docx, data)
 
 
