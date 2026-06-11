@@ -226,20 +226,24 @@ async def _process_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: s
 # ─── Показ черновика ─────────────────────────────────────
 async def show_draft(update: Update, ctx: ContextTypes.DEFAULT_TYPE, data: dict):
     msg = _get_message(update)
+
+    def esc(s):
+        return str(s).replace("_", "\\_") if s else ""
+
     sections_text = "\n".join([
-        f"*{s['number']}.* {s['text']}"
+        f"*{esc(s['number'])}.* {esc(s['text'])}"
         for s in data.get("sections", [])
     ])
 
     draft_text = (
         "📄 *ЧЕРНОВИК ҲИСОБОТ*\n"
         "━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"📅 *Давра:* {data.get('period_label', '')}\n"
-        f"👤 *Ба:* {data.get('addressee_name', '')}\n\n"
-        f"📝 *Муқаддима:*\n_{data.get('intro_paragraph', '')}_\n\n"
+        f"📅 *Давра:* {esc(data.get('period_label', ''))}\n"
+        f"👤 *Ба:* {esc(data.get('addressee_name', ''))}\n\n"
+        f"📝 *Муқаддима:*\n_{esc(data.get('intro_paragraph', ''))}_\n\n"
         f"📌 *Бандҳои асосӣ:*\n{sections_text}\n\n"
-        f"💰 *Маблағ:* {data.get('financial_note', '')}\n\n"
-        f"✍️ *Имзо:* {data.get('signatory_name', '')}\n"
+        f"💰 *Маблағ:* {esc(data.get('financial_note', ''))}\n\n"
+        f"✍️ *Имзо:* {esc(data.get('signatory_name', ''))}\n"
         "━━━━━━━━━━━━━━━━━━━━━"
     )
 
@@ -343,21 +347,66 @@ async def cb_history(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("📁 Ҳисоботҳо ёфт нашуданд.")
         return STATE_MENU
 
-    lines = ["📁 *Ҳисоботҳои охирин:*\n━━━━━━━━━━━━━━━━━━━━━\n"]
+    text = "📁 *Ҳисоботҳои охирин:*\n━━━━━━━━━━━━━━━━━━━━━\n"
+    keyboard = []
+
     for r in reports:
         type_icon = {"quarterly": "📋", "semi_annual": "📊", "annual": "📈"}.get(r["type"], "📄")
-        lines.append(f"{type_icon} *{r['period_label']}* — {r['date_created'][:10]}")
+        label = f"{type_icon} {r['period_label']} ({r['date_created'][:10]})"
+        keyboard.append([InlineKeyboardButton(label, callback_data=f"dl_{r['_id']}")])
+
+    keyboard.append([InlineKeyboardButton("🔙 Ба ақиб", callback_data="restart")])
 
     await query.edit_message_text(
-        "\n".join(lines),
+        text,
+        reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode=ParseMode.MARKDOWN,
     )
+    return STATE_MENU
+
+
+# ─── Скачивание из истории ───────────────────────────────
+async def cb_download_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    report_id = query.data.replace("dl_", "")
+    from services.db_context import get_report_by_id
+    report = await get_report_by_id(report_id)
+
+    if not report or "raw_data" not in report:
+        await query.message.reply_text("⚠️ Файл ёфт нашуд ё маълумоти кӯҳна аст.")
+        return STATE_MENU
+
+    await query.message.chat.send_action(ChatAction.UPLOAD_DOCUMENT)
+    report_data = report["raw_data"]
+
+    try:
+        docx_bytes = await generate_docx(report_data)
+        filename = f"Ҳисобот_{report_data.get('period_label', 'report').replace(' ', '_')}.docx"
+        doc_io = io.BytesIO(docx_bytes)
+        doc_io.name = filename
+
+        await query.message.reply_document(
+            document=doc_io,
+            filename=filename,
+            caption=f"✅ Ҳисоботи барқароршуда:\n📋 {report_data.get('period_label', '')}",
+        )
+    except Exception as e:
+        logger.error(f"Redownload failed: {e}")
+        await query.message.reply_text("⚠️ Хатогӣ ҳангоми барқарорсозии файл.")
+
     return STATE_MENU
 
 
 # ─── Утилита: извлечь JSON из ответа AI ──────────────────
 def _extract_json(text: str) -> dict | None:
     try:
+        # Убираем thinking теги (Cerebras/Gemini)
+        text = re.sub(r"<\|think\|>[\s\S]*?<\|think\|>", "", text)
+        text = re.sub(r"<thinking>[\s\S]*?</thinking>", "", text)
+        text = re.sub(r"<thinking>[\s\S]*", "", text)
+
         # Убираем Markdown блоки если есть
         clean_text = re.sub(r"```(?:json)?\n?([\s\S]+?)\n?```", r"\1", text).strip()
 
@@ -372,7 +421,7 @@ def _extract_json(text: str) -> dict | None:
 
 # ─── Запуск ──────────────────────────────────────────────
 def main():
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app = Application.builder().token(TELEGRAM_TOKEN).concurrent_updates(True).build()
     logger.info("Bot starting...")
 
     conv = ConversationHandler(
@@ -380,7 +429,9 @@ def main():
         states={
             STATE_MENU: [
                 CommandHandler("menu", cmd_menu),
-                CallbackQueryHandler(cb_history, pattern="^history$"),
+                CallbackQueryHandler(cb_history,         pattern="^history$"),
+                CallbackQueryHandler(cb_download_report, pattern="^dl_"),
+                CallbackQueryHandler(cb_restart,         pattern="^restart$"),
             ],
             STATE_REPORT_TYPE: [
                 CallbackQueryHandler(cb_report_type, pattern="^type_"),

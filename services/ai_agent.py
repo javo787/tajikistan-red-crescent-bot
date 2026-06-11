@@ -1,6 +1,7 @@
 import asyncio
 import httpx
 import logging
+from datetime import datetime
 from google import genai as google_genai
 from google.genai import types as genai_types
 from groq import AsyncGroq
@@ -12,6 +13,8 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+LAST_RESET_DATE = datetime.now().date()
 
 # ─── Провайдеры в порядке приоритета ────────────────────
 AI_PROVIDERS = [
@@ -58,6 +61,14 @@ async def call_ai(system_prompt: str, user_message: str) -> str:
     503 → ждёт 10с, потом 15с, потом следующий провайдер.
     429 → сразу следующий провайдер.
     """
+    global LAST_RESET_DATE
+    today = datetime.now().date()
+    if today > LAST_RESET_DATE:
+        logger.info(f"[AI] Midnight reset: {LAST_RESET_DATE} -> {today}")
+        for p in AI_PROVIDERS:
+            p["used_today"] = 0
+        LAST_RESET_DATE = today
+
     for provider in AI_PROVIDERS:
         if not provider["available"]:
             continue
@@ -114,19 +125,16 @@ async def _dispatch(provider: dict, system: str, user: str) -> str:
 
 
 async def _call_gemini(provider, system, user):
-    client = google_genai.Client(api_key=GEMINI_API_KEY)
+    client = google_genai.Client(api_key=GEMINI_API_KEY, http_options={"api_version": "v1alpha"})
     try:
-        response = await asyncio.get_event_loop().run_in_executor(
-            None,
-            lambda: client.models.generate_content(
-                model=provider["model"],
-                contents=user,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=system,
-                    temperature=0.3,
-                    max_output_tokens=2048,
-                ),
-            )
+        response = await client.aio.models.generate_content(
+            model=provider["model"],
+            contents=user,
+            config=genai_types.GenerateContentConfig(
+                system_instruction=system,
+                temperature=0.3,
+                max_output_tokens=2048,
+            ),
         )
         return response.text
     except Exception as e:

@@ -1,6 +1,7 @@
 from motor.motor_asyncio import AsyncIOMotorClient
 from config import MONGODB_URI
 from datetime import datetime
+from bson import ObjectId
 
 client = AsyncIOMotorClient(MONGODB_URI)
 db = client["jhat_bot"]
@@ -38,6 +39,7 @@ async def save_report(data: dict):
         "date_created":   datetime.utcnow().isoformat(),
         "addressee":      data.get("addressee_name"),
         "signatory":      data.get("signatory_name"),
+        "raw_data":       data,
     })
 
 
@@ -47,6 +49,10 @@ async def get_recent_reports(limit: int = 5):
         {"period_label": 1, "type": 1, "date_created": 1}
     ).sort("date_created", -1).limit(limit)
     return await cursor.to_list(length=limit)
+
+
+async def get_report_by_id(report_id: str):
+    return await db.reports.find_one({"_id": ObjectId(report_id)})
 
 
 def _build_full_text(data: dict) -> str:
